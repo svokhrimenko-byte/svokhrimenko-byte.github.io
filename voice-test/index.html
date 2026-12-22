@@ -11,11 +11,14 @@ button{width:100%;min-height:54px;border:0;border-radius:27px;background:var(--b
 button.two{background:none;color:var(--ink);border:2px solid var(--blue)}
 .say{font-size:24px;line-height:1.35;font-weight:700;margin:10px 0}.big{font-size:44px;font-weight:700;text-align:center;margin:8px 0}
 #heard{min-height:3em;overflow-wrap:anywhere}#level{height:10px;border-radius:5px;background:light-dark(#d5d9f5,#3a4170);overflow:hidden}#level i{display:block;height:100%;width:0;background:#1f9d57}
+#key{display:block;width:100%;height:52px;font-size:17px;border-radius:12px;border:1px solid #8890c0;padding:0 12px;margin:6px 0;background:var(--bg);color:var(--ink)}
 #report{width:100%;height:190px;font:13px/1.4 ui-monospace,monospace;border-radius:12px;border:1px solid #8890c0;padding:8px;background:var(--bg);color:var(--ink)}
 .small{font-size:15px;opacity:.8}.res{font-weight:600}
 </style></head><body><main>
 <h1>Проверка голоса на iPhone</h1>
 <p id="intro">Две короткие проверки, около 3 минут. Говорите по-английски, без наушников. Голос уходит в Deepgram (ЕС), запись мы не сохраняем.</p>
+<label id="keybox" hidden>Временный ключ Deepgram<input id="key" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Вставьте ключ сюда"><span class="small">Ключ не сохраняется и отправляется только в Deepgram.</span></label>
+<p id="keyerr" class="res" role="alert" hidden>Вставьте ключ целиком: это длинная строка из букв и цифр.</p>
 <button id="start">Начать и включить микрофон</button>
 <section id="step" hidden><h2 id="t"></h2><div id="hint"></div><div id="say" class="say"></div><div id="big" class="big"></div><button id="next" hidden></button></section>
 <section id="live" hidden><h2>Что слышит Deepgram</h2><div id="level"><i></i></div><p id="heard" aria-live="polite"></p></section>
@@ -26,6 +29,8 @@ const $ = id => document.getElementById(id), LOCAL = /^(localhost|127\.0\.0\.1)$
 /* the one-hour pass comes in the part of the link after #, which browsers never send to the website; it is removed from the address at once */
 let pass = (location.hash.match(/^#p=([\w.\-~+/=]+)$/) || [])[1] || "";
 if (pass) { history.replaceState(null, "", location.pathname + location.search); try { sessionStorage.p = pass; } catch {} } else try { pass = sessionStorage.p || ""; } catch {}
+/* without a pass in the link the person may type a one-day key of their own: it stays in this page's memory only and goes only to Deepgram */
+let typed = ""; const AUTH = () => typed ? ["token", typed] : ["bearer", pass];
 const HOST = LOCAL ? "ws://" + location.host : "wss://api.eu.deepgram.com";
 const VOICE = "Thank you for coming today. Please keep talking while I speak, because this is a short sound check. In a real interview I would now describe the company, the team and the role. We are looking for somebody careful, friendly and well organised. That is everything from me.";
 const WORDS = ["London", "coffee", "garden", "music", "winter", "table", "summer", "bridge"];
@@ -39,7 +44,7 @@ const q = o => new URLSearchParams(o).toString();
 /* ---------- Deepgram: speech to text, same settings as server/voice ---------- */
 function openStt() {
   return new Promise((ok, bad) => {
-    const base = sent / 16000, s = stt = new WebSocket(HOST + "/v1/listen?" + q({ model: "nova-3", language: "en", encoding: "linear16", sample_rate: 16000, channels: 1, interim_results: true, smart_format: true, endpointing: 300, utterance_end_ms: 1000, mip_opt_out: true }), ["bearer", pass]);
+    const base = sent / 16000, s = stt = new WebSocket(HOST + "/v1/listen?" + q({ model: "nova-3", language: "en", encoding: "linear16", sample_rate: 16000, channels: 1, interim_results: true, smart_format: true, endpointing: 300, utterance_end_ms: 1000, mip_opt_out: true }), AUTH());
     let up = false; const from = performance.now(); s.binaryType = "arraybuffer";
     s.onopen = () => { up = true; R.sttOpenMs = Math.round(performance.now() - from); log("stt open"); queue.forEach(b => { s.send(b); sent += b.byteLength / 2; }); queue = []; ok(); };
     s.onmessage = e => {
@@ -82,7 +87,7 @@ function readProbe() { const p = probe; probe = null; const sec = (performance.n
 /* ---------- the interviewer's voice: Deepgram Aura-2 through Web Audio, as in the app ---------- */
 function speak(txt, started) {
   return new Promise((ok, bad) => {
-    const s = new WebSocket(HOST + "/v1/speak?" + q({ model: "aura-2-pandora-en", encoding: "linear16", sample_rate: 24000, mip_opt_out: true }), ["bearer", pass]); s.binaryType = "arraybuffer";
+    const s = new WebSocket(HOST + "/v1/speak?" + q({ model: "aura-2-pandora-en", encoding: "linear16", sample_rate: 24000, mip_opt_out: true }), AUTH()); s.binaryType = "arraybuffer";
     let at = 0, live = 0, all = false, first = true, done = false; const fin = () => { if (all && !live && !done) { done = true; ok(); } };
     s.onopen = () => { s.send(JSON.stringify({ type: "Speak", text: txt })); s.send('{"type":"Flush"}'); };
     s.onmessage = e => {
@@ -133,9 +138,10 @@ function finish(err) {
   $("res").textContent = [err ? problem(err) : "", R.tts || R.pause ? "Микрофон при голосе интервьюера: " + y(R.tts, o => o.alive ? "работает, но слов распознано " + o.words + " из " + o.of : "заглох") : "", R.tts || R.pause ? "Пауза 4 секунды: " + y(R.pause, () => "нет, подробности в отчёте") : ""].filter(Boolean).join("\n"); $("res").style.whiteSpace = "pre-line";
   $("report").value = JSON.stringify(R); $("step").hidden = $("live").hidden = true; $("end").hidden = false;
 }
-const problem = e => /NotAllowed/.test(e.name) ? "Микрофон не разрешён. Разрешите его для этой страницы и откройте ссылку ещё раз." : /stt|tts/.test(e.message) ? "Нет связи с Deepgram. Возможно, пропуск истёк: он живёт один час. Попросите в ветке новую ссылку." : "Проверка прервалась.";
+const problem = e => /NotAllowed/.test(e.name) ? "Микрофон не разрешён. Разрешите его для этой страницы и откройте ссылку ещё раз." : /stt|tts/.test(e.message) ? "Нет связи с Deepgram. Проверьте ключ: вставлен целиком и ещё не истёк. Затем откройте страницу ещё раз." : "Проверка прервалась.";
 
 $("start").onclick = async () => {
+  if (!pass) { typed = $("key").value.trim(); if (!/^\w{30,80}$/.test(typed)) { $("keyerr").hidden = false; return; } $("key").value = ""; $("keybox").hidden = $("keyerr").hidden = true; }
   $("start").hidden = $("intro").hidden = true; $("step").hidden = $("live").hidden = false; step("Соединяюсь…", "Разрешите микрофон, если телефон спросит.");
   const limit = setTimeout(() => { if (!over) finish(new Error("limit 6 min")); }, 360000);
   document.addEventListener("visibilitychange", () => log("page", document.visibilityState));
@@ -153,6 +159,6 @@ $("start").onclick = async () => {
   } catch (e) { if (!over) finish(e); } clearTimeout(limit);
 };
 $("copy").onclick = async () => { const r = $("report"); try { await navigator.clipboard.writeText(r.value); } catch { r.select(); document.execCommand("copy"); } $("copy").textContent = "Скопировано"; };
-if (!pass) { $("intro").textContent = "В ссылке нет пропуска. Откройте полную ссылку из ветки Claude."; $("start").hidden = true; }
+if (!pass) $("keybox").hidden = false;
 }
 </script></body></html>
